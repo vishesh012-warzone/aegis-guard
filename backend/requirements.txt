@@ -1,28 +1,28 @@
-# AEGIS-GUARD Backend Dependencies
-# Install with: pip install -r requirements.txt
+# AEGIS GUARD Backend Dependencies
+# Install with: pip install -r backend/requirements.txt
 
 # Web framework & ASGI server
-fastapi==0.111.1
-uvicorn[standard]==0.30.3
+fastapi
+uvicorn[standard]
 
 # Async MySQL driver
 aiomysql
 
-# Data processing
-pandas==2.2.2
-numpy==1.26.4
-pyarrow==16.1.0        # Parquet support
+# Data processing & Parquet
+pandas
+numpy
+pyarrow
 
-# Pydantic v2 for schema validation
-pydantic==2.8.2
+# Schema validation & Guardrails
+pydantic
 
-# LLM client (slow path only — never on fast path)
-openai==1.40.0
+# LLM Client (Slow-path only)
+openai
 
-# Development & testing
-pytest==8.3.2
-pytest-asyncio==0.23.8
-httpx==0.27.0           # FastAPI TestClient async support
+# Development & Testing
+pytest
+pytest-asyncio
+httpx
 
-# Benchmarking
-rich==13.7.1            # Pretty terminal output for pipeline runner
+# Benchmarking & Telemetry
+rich

@@ -1,6 +1,7 @@
 // frontend/src/components/Dashboard.jsx
 // AEGIS-GUARD – Bloomberg Fraud Sentinel Control Room
 // HIGH-CONTRAST Tailwind build — all text pushed to readable brightness levels
+// Phase 2: polling replaced with native EventSource SSE stream
 
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import {
@@ -10,9 +11,8 @@ import {
 } from 'recharts'
 
 // ─── Constants ──────────────────────────────────────────────────────────────
-const POLL_MS  = 1000
-const MAX_PTS  = 60
-const API_BASE = 'http://127.0.0.1:8000'
+const MAX_PTS    = 60
+const SSE_URL    = 'http://127.0.0.1:8000/api/v1/guard/stream'
 
 // ─── Formatters ─────────────────────────────────────────────────────────────
 const fmt    = (n) => n == null ? '—' : n >= 1e6 ? `${(n/1e6).toFixed(2)}M` : n >= 1e3 ? `${(n/1e3).toFixed(1)}K` : String(n)
@@ -47,19 +47,26 @@ function PulseDot({ live }) {
 }
 
 // ─── Status Bar ──────────────────────────────────────────────────────────────
-function StatusBar({ connected, lastUpdate, pollCount }) {
+// Phase 2: replaced "polls: N" counter with a green blinking SSE badge
+function StatusBar({ connected, lastUpdate }) {
   return (
     <div className="flex items-center justify-between px-5 py-2 bg-slate-900 border-b border-slate-700 font-mono text-[11px] select-none">
       <div className="flex items-center gap-3">
         <span className="text-emerald-400 tracking-[0.2em] font-bold text-xs">AEGIS-GUARD</span>
         <span className="text-slate-600">│</span>
-        <span className="text-slate-400">VelocityGuard Telemetry v0.1</span>
+        <span className="text-slate-400">VelocityGuard Telemetry v0.2</span>
         <span className="text-slate-600">│</span>
-        <span className="text-slate-400">polls: <span className="text-white font-semibold">{pollCount}</span></span>
+        {/* SSE badge — replaces the old "polls: N" counter */}
+        <span className="flex items-center gap-1.5">
+          <PulseDot live={connected} />
+          <span className={`font-bold tracking-widest text-[10px] ${connected ? 'text-emerald-400 animate-pulse' : 'text-red-400'}`}>
+            {connected ? 'LIVE: SSE STREAM' : 'SSE: DISCONNECTED'}
+          </span>
+        </span>
       </div>
       <div className="flex items-center gap-5">
         <span className="text-slate-400">
-          last update: <span className="text-slate-200 font-semibold">{lastUpdate || '—'}</span>
+          last push: <span className="text-slate-200 font-semibold">{lastUpdate || '—'}</span>
         </span>
         <div className="flex items-center gap-2">
           <PulseDot live={connected} />
@@ -116,7 +123,7 @@ function SectionHeader({ dotColor, title, right }) {
 function ThroughputChart({ history }) {
   return (
     <div className="bg-slate-900 border border-slate-700 rounded-xl p-5">
-      <SectionHeader dotColor="#10b981" title="Transaction Throughput — 60s Rolling Window" right="1s resolution" />
+      <SectionHeader dotColor="#10b981" title="Transaction Throughput — 60s Rolling Window" right="500ms resolution" />
       <ResponsiveContainer width="100%" height={210}>
         <AreaChart data={history} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
           <defs>
@@ -229,6 +236,31 @@ function KeyspaceGauge({ activeKeys, evalTotal }) {
   )
 }
 
+// ─── Slow-Path Queue Gauge ────────────────────────────────────────────────────
+// Phase 2 addition: shows live queue depth for Phase-3 consumer monitoring
+function QueueDepthBadge({ depth }) {
+  const color = depth > 5000 ? '#f87171' : depth > 1000 ? '#fbbf24' : '#10b981'
+  const pct   = Math.min((depth / 10000) * 100, 100)
+  return (
+    <div className="bg-slate-900 border border-slate-700 rounded-xl p-5 flex flex-col gap-3">
+      <SectionHeader dotColor="#a78bfa" title="Slow-Path Queue Depth" right="Phase-3 buffer" />
+      <div className="flex items-end gap-3">
+        <span className="font-mono text-3xl font-bold tabular-nums" style={{ color }}>{fmt(depth)}</span>
+        <span className="font-mono text-[10px] text-slate-400 pb-1">/ 10K cap</span>
+      </div>
+      <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+        <div
+          className="h-full rounded-full transition-all duration-500"
+          style={{ width: `${pct}%`, background: color, boxShadow: `0 0 8px ${color}60` }}
+        />
+      </div>
+      <span className="font-mono text-[10px] text-slate-500">
+        {depth === 0 ? 'Phase-3 consumer keeping up' : `${pct.toFixed(1)}% capacity`}
+      </span>
+    </div>
+  )
+}
+
 // ─── Rule Hit Panel ───────────────────────────────────────────────────────────
 function RuleHitPanel({ ruleHitCounts }) {
   const entries = Object.entries(ruleHitCounts || {}).sort((a, b) => b[1] - a[1])
@@ -286,7 +318,7 @@ function EventFeed({ events }) {
       <SectionHeader dotColor="#34d399" title="Live Event Feed" right={`${events.length} snapshots`} />
       <div ref={ref} className="overflow-y-auto flex flex-col gap-0.5 max-h-52 pr-1 scrollbar-thin">
         {events.length === 0 ? (
-          <span className="font-mono text-[11px] text-slate-500">waiting for data…</span>
+          <span className="font-mono text-[11px] text-slate-500">waiting for SSE data…</span>
         ) : [...events].reverse().map((ev, i) => {
           const alert = ev.total_flagged > 0 || ev.total_blocked > 0
           return (
@@ -322,6 +354,10 @@ function EventFeed({ events }) {
               <span className="text-slate-700">│</span>
               <span className="text-slate-400">
                 keys=<span className="text-sky-400 tabular-nums font-semibold">{fmt(ev.active_keys)}</span>
+              </span>
+              <span className="text-slate-700">│</span>
+              <span className="text-slate-400">
+                q=<span className="text-violet-400 tabular-nums font-semibold">{fmt(ev.slow_path_queue_depth ?? 0)}</span>
               </span>
             </div>
           )
@@ -367,65 +403,90 @@ export default function Dashboard() {
   const [connected, setConnected] = useState(false)
   const [error,     setError]     = useState(null)
   const [lastUpd,   setLastUpd]   = useState(null)
-  const [polls,     setPolls]     = useState(0)
 
-  const poll = useCallback(async () => {
-    try {
-      const res  = await fetch(`${API_BASE}/api/v1/guard/metrics`, {
-        signal: AbortSignal.timeout(2500),
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data = await res.json()
-      const now  = nowTs()
-
-      setMetrics(data); setConnected(true); setError(null)
-      setLastUpd(now);  setPolls((c) => c + 1)
-
-      setHistory((prev) => {
-        const pt = {
-          time:            now,
-          total_evaluated: data.total_evaluated ?? 0,
-          total_flagged:   data.total_flagged   ?? 0,
-          total_blocked:   data.total_blocked   ?? 0,
-          flag_rate:       data.flag_rate       ?? 0,
-          block_rate:      data.block_rate      ?? 0,
-        }
-        const next = [...prev, pt]
-        return next.length > MAX_PTS ? next.slice(-MAX_PTS) : next
-      })
-
-      setEvents((prev) => {
-        const next = [...prev, { ...data, _ts: now }]
-        return next.length > 200 ? next.slice(-200) : next
-      })
-    } catch (err) {
-      setConnected(false)
-      setError(err.message || 'fetch failed')
-    }
-  }, [])
-
+  // ── SSE wiring (Phase 2) ─────────────────────────────────────────────────
+  // Replaces the old setInterval polling loop entirely.
+  // EventSource opens a single long-lived TCP connection; the server pushes
+  // a JSON event every 500ms. No repeated DNS lookups, no reconnect overhead.
+  //
+  // Lifecycle:
+  //   - Created on component mount.
+  //   - Closed in the cleanup function (fires on unmount AND on hot-reload).
+  //   - On error: EventSource auto-reconnects after 3s (browser default);
+  //     we flip `connected` to false so the UI shows DISCONNECTED until
+  //     the next successful `onmessage`.
   useEffect(() => {
-    poll()
-    const id = setInterval(poll, POLL_MS)
-    return () => clearInterval(id)
-  }, [poll])
+    const es = new EventSource(SSE_URL)
+
+    es.onopen = () => {
+      setConnected(true)
+      setError(null)
+    }
+
+    es.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data)
+        const now  = nowTs()
+
+        setMetrics(data)
+        setConnected(true)
+        setError(null)
+        setLastUpd(now)
+
+        setHistory((prev) => {
+          const pt = {
+            time:            now,
+            total_evaluated: data.total_evaluated ?? 0,
+            total_flagged:   data.total_flagged   ?? 0,
+            total_blocked:   data.total_blocked   ?? 0,
+            flag_rate:       data.flag_rate       ?? 0,
+            block_rate:      data.block_rate      ?? 0,
+          }
+          const next = [...prev, pt]
+          return next.length > MAX_PTS ? next.slice(-MAX_PTS) : next
+        })
+
+        setEvents((prev) => {
+          const next = [...prev, { ...data, _ts: now }]
+          return next.length > 200 ? next.slice(-200) : next
+        })
+      } catch (parseErr) {
+        // Malformed SSE payload — log and continue; don't disconnect
+        console.warn('[SSE] JSON parse error:', parseErr, 'raw:', e.data)
+      }
+    }
+
+    es.onerror = () => {
+      // Browser will auto-retry; we just update connection state for the UI
+      setConnected(false)
+      setError('SSE connection lost — browser will retry…')
+    }
+
+    // ── CRITICAL: close the connection on unmount / hot-reload ──────────
+    // Without this, each hot-reload would spawn a new EventSource, leaking
+    // TCP connections until the browser hard-closes the tab.
+    return () => {
+      es.close()
+    }
+  }, []) // empty dep array: create once, clean up once
 
   // Derived
-  const ev   = metrics?.total_evaluated ?? 0
-  const fl   = metrics?.total_flagged   ?? 0
-  const bl   = metrics?.total_blocked   ?? 0
-  const fr   = metrics?.flag_rate       ?? 0
-  const br   = metrics?.block_rate      ?? 0
-  const keys = metrics?.active_keys     ?? 0
-  const hits = metrics?.rule_hit_counts ?? {}
+  const ev    = metrics?.total_evaluated      ?? 0
+  const fl    = metrics?.total_flagged        ?? 0
+  const bl    = metrics?.total_blocked        ?? 0
+  const fr    = metrics?.flag_rate            ?? 0
+  const br    = metrics?.block_rate           ?? 0
+  const keys  = metrics?.active_keys          ?? 0
+  const hits  = metrics?.rule_hit_counts      ?? {}
+  const qDepth = metrics?.slow_path_queue_depth ?? 0
 
   return (
     <div
       className="min-h-screen bg-slate-950 text-slate-200 flex flex-col"
       style={{ fontFamily: "'Inter', system-ui, sans-serif" }}
     >
-      {/* Status bar */}
-      <StatusBar connected={connected} lastUpdate={lastUpd} pollCount={polls} />
+      {/* Status bar — Phase 2: shows SSE badge instead of poll counter */}
+      <StatusBar connected={connected} lastUpdate={lastUpd} />
 
       {/* Header */}
       <header className="px-6 py-4 border-b border-slate-700 bg-slate-900 flex items-center justify-between">
@@ -447,6 +508,13 @@ export default function Dashboard() {
               ⚠&nbsp;{error}
             </div>
           )}
+          {/* SSE badge in header */}
+          <div className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-lg font-mono text-[10px]">
+            <PulseDot live={connected} />
+            <span className={connected ? 'text-emerald-400 font-bold tracking-widest animate-pulse' : 'text-red-400 font-bold'}>
+              {connected ? 'LIVE: SSE STREAM' : 'SSE OFFLINE'}
+            </span>
+          </div>
           <div className="font-mono text-[11px] text-slate-300 bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5">
             {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
           </div>
@@ -476,7 +544,7 @@ export default function Dashboard() {
             pulse={bl > 0} />
         </div>
 
-        {/* Row 2 — 2 rate KPIs + info bar */}
+        {/* Row 2 — 2 rate KPIs + queue depth + info bar */}
         <div className="grid grid-cols-4 gap-4">
           <KpiCard label="Flag Rate" value={fmtPct(fr)}
             sub="flagged / evaluated"
@@ -508,12 +576,39 @@ export default function Dashboard() {
           <EventFeed events={events} />
         </div>
 
+        {/* Row 6 — Slow-path queue depth (Phase 2 addition) */}
+        <div className="grid grid-cols-4 gap-4">
+          <div className="col-span-1">
+            <QueueDepthBadge depth={qDepth} />
+          </div>
+          <div className="col-span-3 bg-slate-900 border border-slate-700 rounded-xl p-5 flex flex-col justify-center gap-2">
+            <SectionHeader dotColor="#a78bfa" title="Phase 2 — Architecture Notes" />
+            <div className="grid grid-cols-3 gap-4 font-mono text-[11px]">
+              <div className="flex flex-col gap-1">
+                <span className="text-slate-500 text-[9px] tracking-widest uppercase">Transport</span>
+                <span className="text-emerald-400 font-bold">EventSource SSE</span>
+                <span className="text-slate-400">Single long-lived TCP conn, 500ms push cadence</span>
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-slate-500 text-[9px] tracking-widest uppercase">Slow-Path Handoff</span>
+                <span className="text-violet-400 font-bold">asyncio.Queue (10K cap)</span>
+                <span className="text-slate-400">FLAG payloads enqueued post-response via BackgroundTask</span>
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-slate-500 text-[9px] tracking-widest uppercase">Fast-Path SLA</span>
+                <span className="text-emerald-400 font-bold">&lt; 15ms p99</span>
+                <span className="text-slate-400">evaluate() synchronous, benchmark p99 = 0.05ms</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
       </main>
 
       {/* Footer */}
       <footer className="px-5 py-2.5 border-t border-slate-800 bg-slate-900 flex justify-between items-center font-mono text-[10px] text-slate-500 select-none">
-        <span>AEGIS-GUARD v0.1.0 — Razorpay Fraud Sentinel</span>
-        <span className="text-slate-600">NO LLM ON FAST PATH · IN-MEMORY O(1) · DECOUPLED ASYNC VERIFICATION</span>
+        <span>AEGIS-GUARD v0.2.0 — Razorpay Fraud Sentinel</span>
+        <span className="text-slate-600">NO LLM ON FAST PATH · IN-MEMORY O(1) · SSE PUSH · DECOUPLED ASYNC VERIFICATION</span>
         <span>© 2026</span>
       </footer>
     </div>
